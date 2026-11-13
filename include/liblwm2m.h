@@ -994,9 +994,24 @@ typedef struct
     uint16_t requestMessageId;
     uint8_t token[LWM2M_COAP_TOKEN_MAX_LEN];
     size_t tokenLength;
+    /* 제출 시도 응답의 복사 metadata다. payload/packet 포인터는 빌려주지 않는다.
+     * payloadLength는 현재 블록 길이이며 hasContentFormat은 형식 0(text)과 부재를 구분한다.
+     * Block2 번호는 요청 MID와 독립적이며 responseCode==0은 최종 응답이 아니다.
+     * etagLength==0은 ETag 부재다. */
+    bool hasContentFormat;
+    lwm2m_media_type_t contentFormat;
+    size_t payloadLength;
+    bool hasBlock2;
+    uint32_t block2Number;
+    uint16_t block2Size;
+    bool block2More;
+    uint8_t etag[8];
+    size_t etagLength;
 } lwm2m_dm_response_submission_t;
 
-/* Called synchronously after a Device Management response transport submission. */
+/* Device Management 응답 제출 시도 뒤 동기 호출한다. submission은 호출 동안만 빌린다.
+ * responseCode==0은 빈 ACK 또는 추가 전송 없는 비동기 callback 재개일 수 있으므로
+ * 최종 Read 완료나 상대의 수신 확인으로 사용하지 않는다. */
 typedef void (*lwm2m_dm_response_submitted_callback_t)(
     lwm2m_context_t *contextP,
     const lwm2m_dm_response_submission_t *submissionP,

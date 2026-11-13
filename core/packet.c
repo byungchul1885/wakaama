@@ -250,6 +250,21 @@ void dm_notifyResponseSubmitted(lwm2m_context_t *contextP,
     {
         memcpy(submission.token, requestP->token, submission.tokenLength);
     }
+    submission.hasContentFormat = IS_OPTION(responseP, COAP_OPTION_CONTENT_TYPE) != 0;
+    submission.contentFormat = (lwm2m_media_type_t)responseP->content_type;
+    submission.payloadLength = responseP->payload_len;
+    submission.hasBlock2 = IS_OPTION(responseP, COAP_OPTION_BLOCK2) != 0;
+    if (submission.hasBlock2)
+    {
+        submission.block2Number = responseP->block2_num;
+        submission.block2Size = responseP->block2_size;
+        submission.block2More = responseP->block2_more != 0;
+    }
+    if (IS_OPTION(responseP, COAP_OPTION_ETAG) && responseP->etag_len <= sizeof(submission.etag))
+    {
+        submission.etagLength = responseP->etag_len;
+        memcpy(submission.etag, responseP->etag, submission.etagLength);
+    }
     contextP->dmResponseSubmittedCallback(
         contextP,
         &submission,

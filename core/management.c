@@ -1549,6 +1549,10 @@ uint8_t dm_handleRequestWithExchangeMid(lwm2m_context_t * contextP,
             result = COAP_400_BAD_REQUEST;
         else if (!IS_OPTION(message, COAP_OPTION_CONTENT_TYPE))
             result = COAP_415_UNSUPPORTED_CONTENT_FORMAT;
+#ifdef LWM2M_RAW_BLOCK1_REQUESTS
+        else if (object_raw_composite_supported(contextP,serverP->shortID,format))
+            result=contextP->rawCompositeWriteCallback(contextP,format,message->payload,message->payload_len,contextP->rawCompositeUserData);
+#endif
         else
             result = object_writeComposite(contextP, format, message->payload, message->payload_len);
         break;
@@ -1738,13 +1742,17 @@ static int prv_makeOperationWithToken(lwm2m_context_t *contextP,
                                       uint8_t tokenLength,
                                       const uint8_t *token,
                                       lwm2m_result_callback_t callback,
-                                      void *userData) {
+                                      void *userData,
+                                      const lwm2m_payload_source_t *source) {
     lwm2m_client_t * clientP;
     lwm2m_transaction_t * transaction;
     dm_data_t * dataP;
 
     clientP = (lwm2m_client_t *)lwm2m_list_find((lwm2m_list_t *)contextP->clientList, clientID);
-    if (clientP == NULL) return COAP_404_NOT_FOUND;
+    if (clientP == NULL) {
+        if (source != NULL) source->close(source->userData);
+        return COAP_404_NOT_FOUND;
+    }
 
     transaction = transaction_new(clientP->sessionH,
                                   method,
@@ -1753,17 +1761,21 @@ static int prv_makeOperationWithToken(lwm2m_context_t *contextP,
                                   contextP->nextMID++,
                                   tokenLength,
                                   (uint8_t *)token);
-    if (transaction == NULL) return COAP_500_INTERNAL_SERVER_ERROR;
+    if (transaction == NULL) {
+        if (source != NULL) source->close(source->userData);
+        return COAP_500_INTERNAL_SERVER_ERROR;
+    }
 
     if (method == COAP_GET)
     {
         coap_set_header_accept(transaction->message, format);
     }
-    else if (buffer != NULL)
+    else if (buffer != NULL || source != NULL)
     {
         coap_set_header_content_type(transaction->message, format);
         if (method == COAP_FETCH) coap_set_header_accept(transaction->message, format);
-        if (!transaction_set_payload(transaction, buffer, length)) {
+        if (!(source != NULL ? transaction_set_stream(transaction, source)
+                             : transaction_set_payload(transaction, buffer, length))) {
             transaction_free(transaction);
             return COAP_500_INTERNAL_SERVER_ERROR;
         }
@@ -1810,7 +1822,8 @@ static int prv_makeOperation(lwm2m_context_t *contextP,
                                       4U,
                                       NULL,
                                       callback,
-                                      userData);
+                                      userData,
+                                      NULL);
 }
 
 static
@@ -1890,6 +1903,51 @@ int lwm2m_dm_write(lwm2m_context_t *contextP, uint16_t clientID, lwm2m_uri_t *ur
     return prv_lwm2m_dm_write(contextP, clientID, uriP, format, buffer, length, partialUpdate, callback, userData);
 }
 
+static int prv_stream_error(const lwm2m_payload_source_t *source, int status)
+{
+    if (source != NULL && source->close != NULL) source->close(source->userData);
+    return status;
+}
+
+static int prv_stream_validate(lwm2m_context_t *contextP, const lwm2m_payload_source_t *source,
+                               const uint8_t *token, size_t tokenLength)
+{
+    if (contextP == NULL || source == NULL || source->read == NULL || source->close == NULL ||
+        source->length == 0 || tokenLength > LWM2M_COAP_TOKEN_MAX_LEN ||
+        (tokenLength != 0 && token == NULL)) return COAP_400_BAD_REQUEST;
+    if (source->length > UINT32_MAX) return COAP_413_ENTITY_TOO_LARGE;
+    return NO_ERROR;
+}
+
+int lwm2m_dm_write_stream(lwm2m_context_t *contextP, uint16_t clientID, lwm2m_uri_t *uriP,
+                         lwm2m_media_type_t format, bool partialUpdate,
+                         const lwm2m_payload_source_t *source, const uint8_t *token, size_t tokenLength,
+                         lwm2m_result_callback_t callback, void *userData)
+{
+    int status = prv_stream_validate(contextP, source, token, tokenLength);
+    if (status != NO_ERROR) return prv_stream_error(source, status);
+    if (uriP == NULL || !LWM2M_URI_IS_SET_OBJECT(uriP)) return prv_stream_error(source, COAP_400_BAD_REQUEST);
+    return prv_makeOperationWithToken(contextP, clientID, uriP,
+        LWM2M_URI_IS_SET_RESOURCE(uriP) || !partialUpdate ? COAP_PUT : COAP_POST,
+        format, NULL, source->length, (uint8_t)tokenLength, token, callback, userData, source);
+}
+#ifndef LWM2M_VERSION_1_0
+int lwm2m_dm_composite_stream(lwm2m_context_t *contextP, uint16_t clientID, bool writing,
+                             lwm2m_media_type_t format, const lwm2m_payload_source_t *source,
+                             const uint8_t *token, size_t tokenLength,
+                             lwm2m_result_callback_t callback, void *userData)
+{
+    lwm2m_uri_t root;
+    int status = prv_stream_validate(contextP, source, token, tokenLength);
+    if (status != NO_ERROR) return prv_stream_error(source, status);
+    if (format != LWM2M_CONTENT_SENML_JSON && format != LWM2M_CONTENT_SENML_CBOR)
+        return prv_stream_error(source, COAP_415_UNSUPPORTED_CONTENT_FORMAT);
+    LWM2M_URI_RESET(&root);
+    return prv_makeOperationWithToken(contextP, clientID, &root, writing ? COAP_IPATCH : COAP_FETCH,
+        format, NULL, source->length, (uint8_t)tokenLength, token, callback, userData, source);
+}
+#endif
+
 int lwm2m_dm_execute(lwm2m_context_t *contextP, uint16_t clientID, lwm2m_uri_t *uriP, lwm2m_media_type_t format,
                      uint8_t *buffer, size_t length, lwm2m_result_callback_t callback, void *userData) {
     LOG_ARG_DBG("clientID: %d, format: %s, length: %zd", clientID, STR_MEDIA_TYPE(format), length);
@@ -1933,7 +1991,8 @@ int lwm2m_dm_execute_with_token(lwm2m_context_t *contextP,
                                       (uint8_t)tokenLength,
                                       token,
                                       callback,
-                                      userData);
+                                      userData,
+                                      NULL);
 }
 
 static

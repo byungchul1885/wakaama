@@ -529,6 +529,9 @@ typedef uint8_t (*lwm2m_create_callback_t) (lwm2m_context_t * contextP, uint16_t
 #ifdef LWM2M_RAW_BLOCK1_REQUESTS
 typedef uint8_t (*lwm2m_raw_block1_create_callback_t) (lwm2m_context_t * contextP, lwm2m_uri_t * uriP, lwm2m_media_type_t format, uint8_t * buffer, int length, lwm2m_object_t * objectP, uint32_t block_num, uint8_t block_more);
 typedef uint8_t (*lwm2m_raw_block1_write_callback_t) (lwm2m_context_t * contextP, lwm2m_uri_t * uriP, lwm2m_media_type_t format, uint8_t * buffer, int length, lwm2m_object_t * objectP, uint32_t block_num, uint8_t block_more);
+/* 선택적 순수 predicate다. NULL이면 기존 객체 전체 raw Write 동작을 유지한다.
+ * callback 밖에서 호출되므로 I/O·상태 변경·borrowed pointer 보관을 금지한다. */
+typedef bool (*lwm2m_raw_block1_write_supported_t)(const lwm2m_uri_t *uriP, const lwm2m_object_t *objectP);
 typedef uint8_t (*lwm2m_raw_block1_execute_callback_t) (lwm2m_context_t * contextP, lwm2m_uri_t * uriP, uint8_t * buffer, int length, lwm2m_object_t * objectP, uint32_t block_num, uint8_t block_more);
 #endif
 #ifdef LWM2M_RAW_BLOCK2_READS
@@ -566,6 +569,7 @@ struct _lwm2m_object_t
 #ifdef LWM2M_RAW_BLOCK1_REQUESTS
     lwm2m_raw_block1_create_callback_t   rawBlock1CreateFunc;
     lwm2m_raw_block1_write_callback_t    rawBlock1WriteFunc;
+    lwm2m_raw_block1_write_supported_t   rawBlock1WriteSupported;
     lwm2m_raw_block1_execute_callback_t  rawBlock1ExecuteFunc;
 #endif
 #ifdef LWM2M_RAW_BLOCK2_READS
@@ -837,6 +841,20 @@ typedef int (*lwm2m_random_callback_t)(void *userData, uint8_t *buffer, size_t l
 
 #define LWM2M_DEVICE_TOKEN_PREFIX 0xFF
 
+/* 불변 본문의 임의 구간을 읽는다. read는 요청 길이를 정확히 반환해야 하며
+ * 같은 context의 API에 재진입하지 않는다. 원본 descriptor는 호출 중 borrowed다.
+ * stream DM API는 성공/오류 반환 모두 userData 소유권을 인수하고 마지막 transaction
+ * 해제 때 close를 정확히 한 번 호출한다. 호출자는 이후 userData를 해제하지 않는다. */
+typedef size_t (*lwm2m_payload_read_t)(void *userData, size_t offset, uint8_t *buffer, size_t length);
+typedef void (*lwm2m_payload_close_t)(void *userData);
+typedef struct {
+    size_t length;
+    lwm2m_payload_read_t read;
+    lwm2m_payload_close_t close;
+    void *userData;
+} lwm2m_payload_source_t;
+struct _lwm2m_payload_source_state;
+
 struct _lwm2m_transaction_
 {
     lwm2m_transaction_t * next;  // matches lwm2m_list_t::next
@@ -852,6 +870,9 @@ struct _lwm2m_transaction_
     size_t
         payload_len;  // the length of the entire payload, message payload might be smaller in case of a block1 transfer
     uint8_t *payload; // carries the entire payload across multiple transactions in case of a block 1 transfer
+    struct _lwm2m_payload_source_state *payloadSource; /* owner 전용 공유 원본 */
+    uint8_t *payloadBlock; /* stream의 현재 조각만 소유한다. 전체 본문을 할당하지 않는다. */
+    size_t payloadBlockCapacity;
     lwm2m_transaction_callback_t callback;
     void * userData;
     /* 선택적 재전송 준비 훅. transaction은 호출 동안 borrowed이며 owner 해제는 지연된다.
@@ -1098,6 +1119,18 @@ typedef uint8_t (*lwm2m_composite_write_callback_t)(lwm2m_context_t *contextP,
     lwm2m_media_type_t format, size_t count, const lwm2m_data_t *objects, void *userData);
 void lwm2m_set_composite_write_callback(lwm2m_context_t *contextP,
     lwm2m_composite_write_callback_t callback, bool durableBlock1, void *userData);
+#ifdef LWM2M_RAW_BLOCK1_REQUESTS
+/* 선택한 서버의 iPATCH 원문을 조각별로 넘긴다. supported는 순수한 적용 범위 검사다.
+ * bytes/context는 callback 동안만 빌린다. owner는 조각을 독립 보관하고 순서·중복·전체
+ * 사전 검사를 책임진다. 성공은 마지막 조각 2.04, 이전 조각 2.31이다. */
+typedef bool (*lwm2m_raw_composite_supported_t)(lwm2m_context_t *,uint16_t,lwm2m_media_type_t,void *);
+typedef uint8_t (*lwm2m_raw_composite_write_callback_t)(lwm2m_context_t *,lwm2m_media_type_t,const uint8_t *,size_t,void *);
+bool lwm2m_set_raw_composite_write_callback(lwm2m_context_t *,lwm2m_raw_composite_supported_t,
+    lwm2m_raw_composite_write_callback_t,bool,size_t,void *);
+/* 원문 owner가 비대상 요청을 기존 parser/전체 Write owner로 돌려보낼 때 사용한다.
+ * 현재 iPATCH callback에서만 유효하며 기존 조립/parse 상한을 그대로 검사한다. */
+uint8_t lwm2m_write_composite_payload(lwm2m_context_t *,lwm2m_media_type_t,const uint8_t *,size_t);
+#endif
 /* 전체 iPATCH 논리 요청의 수신/parse 상한이다. 0은 기본 64 KiB로 복원한다.
  * callback 설치 후, 요청 수신 전에 설정한다. FETCH/일반 Write/IPC의 한도는 바꾸지 않는다.
  * INT32_MAX보다 큰 한도 또는 callback 없는 설정은 거절한다. 해제 시 기본값으로 복원된다. */
@@ -1222,6 +1255,13 @@ struct _lwm2m_context_
     size_t compositeWriteMaxSize;
     bool compositeWriteDurableBlock1;
     void *compositeWriteUserData;
+#ifdef LWM2M_RAW_BLOCK1_REQUESTS
+    lwm2m_raw_composite_supported_t rawCompositeSupported;
+    lwm2m_raw_composite_write_callback_t rawCompositeWriteCallback;
+    bool rawCompositeDurableBlock1;
+    size_t rawCompositeMaxSize;
+    void *rawCompositeUserData;
+#endif
     lwm2m_composite_read_event_callback_t compositeReadEventCallback;
     void *compositeReadEventUserData;
     uint64_t nextCompositeReadId;
@@ -1414,6 +1454,10 @@ int lwm2m_copy_current_request_token(lwm2m_context_t *contextP,
 int lwm2m_get_current_request_content_format(lwm2m_context_t *contextP,
                                              bool *hasContentFormatP,
                                              lwm2m_media_type_t *formatP);
+/* 현재 callback의 Block1 scalar만 복사한다. 패킷 pointer의 소유권은 넘기지 않는다.
+ * Block1이 없으면 hasBlockP=false, offset/more는 0이다. */
+int lwm2m_get_current_request_block1(lwm2m_context_t *contextP, bool *hasBlockP,
+                                     uint64_t *offsetP, bool *moreP);
 int lwm2m_get_current_request_identity(lwm2m_context_t *contextP,
                                        uint16_t *serverShortIdP,
                                        uint64_t *sessionGenerationP,
@@ -1452,6 +1496,18 @@ int lwm2m_dm_discover(lwm2m_context_t * contextP, uint16_t clientID, lwm2m_uri_t
 int lwm2m_dm_write(lwm2m_context_t *contextP, uint16_t clientID, lwm2m_uri_t *uriP, lwm2m_media_type_t format,
                    uint8_t *buffer, size_t length, bool partialUpdate, lwm2m_result_callback_t callback,
                    void *userData);
+/* 위 payload_source 소유권 계약을 따른다. 제품 용량·파일 권한·원본 불변성은 caller가 검사한다.
+ * protocol 주소 범위는 UINT32_MAX까지이며 token은 DM 원 요청의 고정 식별자를 사용한다. */
+int lwm2m_dm_write_stream(lwm2m_context_t *contextP, uint16_t clientID, lwm2m_uri_t *uriP,
+                         lwm2m_media_type_t format, bool partialUpdate,
+                         const lwm2m_payload_source_t *source, const uint8_t *token, size_t tokenLength,
+                         lwm2m_result_callback_t callback, void *userData);
+#ifndef LWM2M_VERSION_1_0
+int lwm2m_dm_composite_stream(lwm2m_context_t *contextP, uint16_t clientID, bool writing,
+                             lwm2m_media_type_t format, const lwm2m_payload_source_t *source,
+                             const uint8_t *token, size_t tokenLength,
+                             lwm2m_result_callback_t callback, void *userData);
+#endif
 int lwm2m_dm_write_attributes(lwm2m_context_t * contextP, uint16_t clientID, lwm2m_uri_t * uriP, lwm2m_attributes_t * attrP, lwm2m_result_callback_t callback, void * userData);
 int lwm2m_dm_execute(lwm2m_context_t *contextP, uint16_t clientID, lwm2m_uri_t *uriP, lwm2m_media_type_t format,
                      uint8_t *buffer, size_t length, lwm2m_result_callback_t callback, void *userData);

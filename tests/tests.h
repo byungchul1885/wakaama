@@ -81,4 +81,5 @@ CU_ErrorCode create_transaction_test_suit(void);
 CU_ErrorCode create_response_history_test_suit(void);
 CU_ErrorCode create_transaction_lifecycle_test_suit(void);
 CU_ErrorCode create_transaction_clone_test_suit(void);
+CU_ErrorCode create_transaction_stream_test_suit(void);
 #endif /* TESTS_H_ */

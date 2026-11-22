@@ -444,6 +444,32 @@ bool lwm2m_set_composite_write_max_size(lwm2m_context_t *contextP, size_t maximu
     contextP->compositeWriteMaxSize = maximum;
     return true;
 }
+#ifdef LWM2M_RAW_BLOCK1_REQUESTS
+bool lwm2m_set_raw_composite_write_callback(lwm2m_context_t *contextP,lwm2m_raw_composite_supported_t supported,
+    lwm2m_raw_composite_write_callback_t callback,bool durable,size_t maximum,void *data)
+{
+    if (contextP==NULL || maximum>INT32_MAX || (callback!=NULL && (supported==NULL || maximum==0))) return false;
+    contextP->rawCompositeSupported=callback!=NULL?supported:NULL;
+    contextP->rawCompositeWriteCallback=callback;
+    contextP->rawCompositeDurableBlock1=callback!=NULL && durable;
+    contextP->rawCompositeMaxSize=callback!=NULL?maximum:0;
+    contextP->rawCompositeUserData=callback!=NULL?data:NULL;
+    return true;
+}
+bool object_raw_composite_supported(lwm2m_context_t *contextP,uint16_t sid,lwm2m_media_type_t format)
+{
+    return contextP!=NULL && contextP->rawCompositeWriteCallback!=NULL && contextP->rawCompositeSupported!=NULL
+        && contextP->rawCompositeSupported(contextP,sid,format,contextP->rawCompositeUserData);
+}
+uint8_t lwm2m_write_composite_payload(lwm2m_context_t *contextP,lwm2m_media_type_t format,const uint8_t *bytes,size_t length)
+{
+    if (contextP==NULL || !contextP->currentDmRequestActive || contextP->currentDmPacket==NULL
+        || ((coap_packet_t *)contextP->currentDmPacket)->code!=COAP_IPATCH
+        || !contextP->currentDmRequestHasContentFormat || contextP->currentDmRequestContentFormat!=format)
+        return COAP_400_BAD_REQUEST;
+    return object_writeComposite(contextP,format,bytes,length);
+}
+#endif
 
 static uint8_t prv_compositeWriteAccess(lwm2m_context_t *contextP, int count,
                                         const lwm2m_data_t *objects)
@@ -712,7 +738,8 @@ bool object_raw_block1_write_supported(lwm2m_context_t *contextP, lwm2m_uri_t *u
     lwm2m_object_t *targetP;
 
     targetP = (lwm2m_object_t *)LWM2M_LIST_FIND(contextP->objectList, uriP->objectId);
-    return targetP != NULL && targetP->rawBlock1WriteFunc != NULL;
+    return targetP != NULL && targetP->rawBlock1WriteFunc != NULL
+        && (targetP->rawBlock1WriteSupported == NULL || targetP->rawBlock1WriteSupported(uriP, targetP));
 }
 
 bool object_raw_block1_create_supported(lwm2m_context_t *contextP, lwm2m_uri_t *uriP)

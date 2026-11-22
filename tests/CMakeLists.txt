@@ -32,6 +32,7 @@ set(TEST_SOURCES
     core_transaction_tests.c
     core_transaction_lifecycle_tests.c
     core_transaction_clone_tests.c
+    core_transaction_stream_tests.c
     core_uritests.c
     core_utils_tests.c
     data_senml_cbor_tests.c
@@ -46,7 +47,7 @@ set(TARGET_NAME lwm2munittests)
 
 # 실제 server packet 경로는 client mode가 꺼진 별도 구성에서 실행한다.
 if(NOT WAKAAMA_MODE_CLIENT)
-    set(TEST_SOURCES helper/log_handler.c core_reporting_tests.c server_packet_runner.c tests.h)
+    set(TEST_SOURCES helper/log_handler.c core_reporting_tests.c core_transaction_stream_tests.c server_packet_runner.c tests.h)
 endif()
 
 add_executable(${TARGET_NAME})

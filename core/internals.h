@@ -292,6 +292,9 @@ void transaction_remove_client(lwm2m_context_t *contextP, lwm2m_client_t *client
 /* 성공 시 payload 사본은 transaction 소유다. 첫 message/Block1도 그 사본을 참조하므로
  * caller는 반환 직후 원본을 수정/해제할 수 있다. transaction_free가 사본을 해제한다. */
 bool transaction_set_payload(lwm2m_transaction_t *transaction, uint8_t *buffer, size_t length);
+/* stream 입력은 성공/실패 모두 소비한다. descriptor 자체는 복사하며 close는 정확히 한 번이다. */
+bool transaction_set_stream(lwm2m_transaction_t *transaction, const lwm2m_payload_source_t *source);
+bool transaction_set_payload_block(lwm2m_transaction_t *transaction, size_t offset, size_t length);
 
 #ifdef LWM2M_SUPPORT_TLV
 // defined in tlv.c
@@ -434,7 +437,10 @@ int coap_block1_cache_response(lwm2m_block_data_t *blockData, const char *uri, c
                                size_t tokenLength, uint8_t responseCode, const char *locationPath);
 /* key는 caller가 lwm2m_free하는 사본이다. 현재 요청과 재개가 같은 원본 판정을 쓴다. */
 char *coap_block1_request_key(coap_packet_t *message);
-bool coap_block1_is_durable_exchange(lwm2m_context_t *,coap_packet_t *);
+bool coap_block1_is_durable_exchange(lwm2m_context_t *,coap_packet_t *,void *);
+#if defined(LWM2M_CLIENT_MODE) && !defined(LWM2M_VERSION_1_0) && defined(LWM2M_RAW_BLOCK1_REQUESTS)
+bool object_raw_composite_supported(lwm2m_context_t *,uint16_t,lwm2m_media_type_t);
+#endif
 /* 비동기 IO 응답은 현재 블록과 첫 MID를 확인한 뒤 캐시를 확정한다. */
 int coap_block1_async_response(lwm2m_block_data_t *,const char *,const uint8_t *,size_t,
     uint16_t,uint32_t,const coap_packet_t *,bool);

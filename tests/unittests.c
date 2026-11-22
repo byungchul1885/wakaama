@@ -171,6 +171,7 @@ int main(int argc, char **argv) {
 
    if (CUE_SUCCESS != create_transaction_lifecycle_test_suit())
        goto exit;
+   if (CUE_SUCCESS != create_transaction_stream_test_suit()) return CU_get_error();
    if (CUE_SUCCESS != create_transaction_clone_test_suit())
        goto exit;
    if (CUE_SUCCESS != create_transaction_test_suit())

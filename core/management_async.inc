@@ -140,7 +140,7 @@ static void prv_publishAsyncBlock1(lwm2m_context_t *context,lwm2m_deferred_reque
     if(IS_OPTION(&input,COAP_OPTION_BLOCK1)) {
         lwm2m_server_t *server=utils_findServer(context,session);
         char *path=coap_block1_request_key(&input);
-        bool durable=coap_block1_is_durable_exchange(context,&input);
+        bool durable=coap_block1_is_durable_exchange(context,&input,session);
         if(server && path) (void)coap_block1_async_response(server->blockData,path,input.token,input.token_len,
             request->exchangeMid,input.block1_num,&request->responsePacket,durable);
         lwm2m_free(path);

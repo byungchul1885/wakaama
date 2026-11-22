@@ -293,6 +293,10 @@ static bool prv_uses_raw_block1(lwm2m_context_t *contextP, void *fromSessionH, c
         return false;
     }
 
+#ifndef LWM2M_VERSION_1_0
+    if (message->code==COAP_IPATCH && !LWM2M_URI_IS_SET_OBJECT(&uri))
+        return object_raw_composite_supported(contextP,utils_findServer(contextP,fromSessionH)->shortID,(lwm2m_media_type_t)message->content_type);
+#endif
     if (message->code == COAP_PUT)
     {
         return !IS_OPTION(message, COAP_OPTION_URI_QUERY)
@@ -315,8 +319,9 @@ static bool prv_uses_raw_block1(lwm2m_context_t *contextP, void *fromSessionH, c
 }
 #endif
 
-bool coap_block1_is_durable_exchange(lwm2m_context_t *contextP, coap_packet_t *message)
+bool coap_block1_is_durable_exchange(lwm2m_context_t *contextP, coap_packet_t *message,void *fromSessionH)
 {
+    (void)fromSessionH;
 #if defined(LWM2M_SERVER_MODE) && !defined(LWM2M_VERSION_1_0)
     lwm2m_uri_t sendUri;
     /* Send의 terminal 결과 뒤 새 MID/Block 0은 같은 Token의 다음 전송이다. */
@@ -328,6 +333,11 @@ bool coap_block1_is_durable_exchange(lwm2m_context_t *contextP, coap_packet_t *m
     lwm2m_object_t *object;
 #ifndef LWM2M_VERSION_1_0
     if (message->code==COAP_IPATCH) {
+#ifdef LWM2M_RAW_BLOCK1_REQUESTS
+        lwm2m_server_t *server=utils_findServer(contextP,fromSessionH);
+        if (server!=NULL && object_raw_composite_supported(contextP,server->shortID,(lwm2m_media_type_t)message->content_type))
+            return contextP->rawCompositeDurableBlock1;
+#endif
         bool found=false;
         if (contextP->compositeWriteCallback != NULL) return contextP->compositeWriteDurableBlock1;
         /* root Composite는 모든 등록 consumer가 영속 교환을 선언했을 때만 허용한다. */
@@ -344,7 +354,7 @@ bool coap_block1_is_durable_exchange(lwm2m_context_t *contextP, coap_packet_t *m
     while (object!=NULL && object->objID!=uri.objectId) object=object->next;
     return object!=NULL && (object->flags & LWM2M_OBJECT_FLAG_DURABLE_BLOCK1_EXCHANGE)!=0U;
 #else
-    (void)contextP; (void)message; return false;
+    (void)contextP; (void)message; (void)fromSessionH; return false;
 #endif
 }
 
@@ -564,7 +574,7 @@ static int prv_send_new_block1(lwm2m_context_t * contextP, lwm2m_transaction_t *
     if ((size_t)block_num > ((size_t)-1) / (size_t)block_size)
         return COAP_400_BAD_REQUEST;
 
-    if (previous->payload_len > 0 && previous->payload == NULL)
+    if (previous->payload_len > 0 && previous->payload == NULL && previous->payloadSource == NULL)
         return COAP_500_INTERNAL_SERVER_ERROR;
 
     block_offset = (size_t)block_num * (size_t)block_size;
@@ -577,10 +587,11 @@ static int prv_send_new_block1(lwm2m_context_t * contextP, lwm2m_transaction_t *
     if (next == NULL) return COAP_500_INTERNAL_SERVER_ERROR;
 
     size_t remaining_payload_length = next->payload_len - block_offset;
-    uint8_t *new_block_start = next->payload + block_offset;
-
     coap_set_header_block1(next->message, block_num, remaining_payload_length > block_size, block_size);
-    coap_set_payload(next->message, new_block_start, MIN(block_size, remaining_payload_length));
+    if (!transaction_set_payload_block(next, block_offset, MIN(block_size, remaining_payload_length))) {
+        transaction_free(next);
+        return COAP_500_INTERNAL_SERVER_ERROR;
+    }
     if (block_num != 0) {
         coap_packet_t *request = next->message;
         /* RFC 7959 §2.10: 생성 전제조건은 Block1 NUM=0에서만 평가한다. */
@@ -1068,7 +1079,7 @@ void lwm2m_handle_packet(lwm2m_context_t *contextP, uint8_t *buffer, size_t leng
                     } else {
                     lwm2m_block1_history_t *history = NULL;
                     bool duplicate = false;
-                    bool trackHistory = coap_block1_is_durable_exchange(contextP, message);
+                    bool trackHistory = coap_block1_is_durable_exchange(contextP, message,fromSessionH);
                     if (trackHistory) {
                         uint16_t currentExchangeMid = 0;
                         history = prv_block1_history(contextP, fromSessionH, message->mid, &duplicate);
@@ -1088,6 +1099,13 @@ void lwm2m_handle_packet(lwm2m_context_t *contextP, uint8_t *buffer, size_t leng
 #ifdef LWM2M_RAW_BLOCK1_REQUESTS
 #ifdef LWM2M_CLIENT_MODE
                         rawBlock1 = prv_uses_raw_block1(contextP, fromSessionH, message);
+#ifndef LWM2M_VERSION_1_0
+                        if (rawBlock1 && message->code==COAP_IPATCH
+                            && ((uint64_t)block1_num*block1_size+message->payload_len>contextP->rawCompositeMaxSize)) {
+                            coap_error_code=COAP_413_ENTITY_TOO_LARGE;
+                        }else
+#endif
+
 #endif
                         coap_error_code = coap_block1_handler_with_limit(&peerP->blockData, block1Uri, message->token,
                                                              message->token_len, message->mid, message->payload,
@@ -1299,7 +1317,7 @@ void lwm2m_handle_packet(lwm2m_context_t *contextP, uint8_t *buffer, size_t leng
 #endif
                 if (coap_error_code == NO_ERROR && block1Uri != NULL)
                     coap_block1_mark_response_submitted(prv_get_peer_block_data(contextP, fromSessionH),
-                        block1Uri, message->token, message->token_len, response->code, coap_block1_is_durable_exchange(contextP,message));
+                        block1Uri, message->token, message->token_len, response->code, coap_block1_is_durable_exchange(contextP,message,fromSessionH));
 #if defined(LWM2M_CLIENT_MODE) && !defined(LWM2M_VERSION_1_0)
                 if (!block1Replay &&
                     (!IS_OPTION(message, COAP_OPTION_BLOCK1) ||
@@ -1339,7 +1357,7 @@ void lwm2m_handle_packet(lwm2m_context_t *contextP, uint8_t *buffer, size_t leng
 #endif
                     if (coap_error_code == NO_ERROR && block1Uri != NULL)
                         coap_block1_mark_response_submitted(prv_get_peer_block_data(contextP, fromSessionH),
-                            block1Uri, message->token, message->token_len, response->code, coap_block1_is_durable_exchange(contextP,message));
+                            block1Uri, message->token, message->token_len, response->code, coap_block1_is_durable_exchange(contextP,message,fromSessionH));
 #if defined(LWM2M_CLIENT_MODE) && !defined(LWM2M_VERSION_1_0)
                     if (!block1Replay &&
                         (!IS_OPTION(message, COAP_OPTION_BLOCK1) ||

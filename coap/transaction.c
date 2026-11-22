@@ -100,6 +100,19 @@ Contains code snippets which are:
  */
 
 #include "internals.h"
+#include <limits.h>
+
+struct _lwm2m_payload_source_state {
+    unsigned references;
+    lwm2m_payload_source_t source;
+};
+static void prv_source_release(struct _lwm2m_payload_source_state *state)
+{
+    if (state != NULL && --state->references == 0) {
+        state->source.close(state->source.userData);
+        lwm2m_free(state);
+    }
+}
 
 
 /*
@@ -291,6 +304,8 @@ static void prv_destroy(lwm2m_transaction_t *transacP)
         transacP->buffer = NULL;
     }
     lwm2m_free(transacP->optionBuffer);
+    lwm2m_free(transacP->payloadBlock);
+    prv_source_release(transacP->payloadSource);
 
     lwm2m_free(transacP);
 }
@@ -307,7 +322,7 @@ lwm2m_transaction_t *transaction_clone(const lwm2m_transaction_t *source, uint16
     lwm2m_transaction_t *copy;
     coap_packet_t *message;
     if (source == NULL || source->retired || source->buffer == NULL || source->buffer_len < COAP_HEADER_LEN ||
-        (source->payload_len != 0 && source->payload == NULL)) return NULL;
+        (source->payload_len != 0 && source->payload == NULL && source->payloadSource == NULL)) return NULL;
     copy = transaction_new(source->peerH, COAP_GET, NULL, NULL, mid, 0, NULL);
     if (copy == NULL) return NULL;
     /* parser의 옵션 문자열/분할 본문은 이 사본을 빌린다. 원본의 다음 해제/재시도를 참조하지 않는다. */
@@ -317,7 +332,12 @@ lwm2m_transaction_t *transaction_clone(const lwm2m_transaction_t *source, uint16
     message = copy->message;
     if (coap_parse_message(message, copy->optionBuffer, source->buffer_len) != NO_ERROR) goto failed;
     message->mid = mid;
-    if (source->payload_len != 0) {
+    if (source->payloadSource != NULL) {
+        if (source->payloadSource->references == UINT_MAX) goto failed;
+        copy->payloadSource = source->payloadSource;
+        ++copy->payloadSource->references;
+        copy->payload_len = source->payload_len;
+    } else if (source->payload_len != 0) {
         copy->payload = lwm2m_malloc(source->payload_len);
         if (copy->payload == NULL) goto failed;
         memcpy(copy->payload, source->payload, source->payload_len);
@@ -740,6 +760,57 @@ bool transaction_set_payload(lwm2m_transaction_t *transaction, uint8_t *buffer, 
 
     /* 첫 전송도 transaction 소유 사본을 참조한다. caller 버퍼는 이 함수 반환 뒤 해제 가능하다. */
     coap_set_payload(transaction->message, transaction_payload, MIN(length, lwm2m_coap_block_size));
+    return true;
+}
+
+bool transaction_set_payload_block(lwm2m_transaction_t *transaction, size_t offset, size_t length)
+{
+    if (transaction == NULL || offset > transaction->payload_len || length > transaction->payload_len - offset)
+        return false;
+    if (transaction->payloadSource != NULL) {
+        if (length == 0 || length > 1024U) return false;
+        if (transaction->payloadBlockCapacity < length) {
+            uint8_t *next = lwm2m_malloc(length);
+            if (next == NULL) return false;
+            lwm2m_free(transaction->payloadBlock);
+            transaction->payloadBlock = next;
+            transaction->payloadBlockCapacity = length;
+        }
+        if (transaction->payloadSource->source.read(transaction->payloadSource->source.userData,
+                offset, transaction->payloadBlock, length) != length) return false;
+        coap_set_payload(transaction->message, transaction->payloadBlock, length);
+    } else {
+        if (length != 0 && transaction->payload == NULL) return false;
+        coap_set_payload(transaction->message, length == 0 ? NULL : transaction->payload + offset, length);
+    }
+    return true;
+}
+
+bool transaction_set_stream(lwm2m_transaction_t *transaction, const lwm2m_payload_source_t *source)
+{
+    struct _lwm2m_payload_source_state *state;
+    uint16_t size = lwm2m_get_coap_block_size();
+    if (source == NULL) return false;
+    if (source->close == NULL) return false;
+    if (transaction == NULL || transaction->payload != NULL || transaction->payloadSource != NULL ||
+        source->read == NULL || source->length == 0 || source->length > UINT32_MAX ||
+        size < 16U || size > 1024U || (size & (size - 1U)) != 0) {
+        source->close(source->userData);
+        return false;
+    }
+    state = lwm2m_malloc(sizeof(*state));
+    if (state == NULL) { source->close(source->userData); return false; }
+    state->references = 1;
+    state->source = *source;
+    transaction->payloadSource = state;
+    transaction->payload_len = source->length;
+    if (!transaction_set_payload_block(transaction, 0, MIN(source->length, size))) {
+        transaction->payloadSource = NULL;
+        transaction->payload_len = 0;
+        prv_source_release(state);
+        return false;
+    }
+    if (source->length > size) coap_set_header_block1(transaction->message, 0, true, size);
     return true;
 }
 

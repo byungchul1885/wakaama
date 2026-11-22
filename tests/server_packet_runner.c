@@ -17,7 +17,7 @@ int main(int argc, char **argv)
     CU_pSuite suite;
     unsigned failed;
     if (CU_initialize_registry() != CUE_SUCCESS) return 2;
-    if (create_reporting_test_suit() != CUE_SUCCESS || argc != 3 || strcmp(argv[1], "--suite") != 0) {
+    if (create_reporting_test_suit() != CUE_SUCCESS || create_transaction_stream_test_suit() != CUE_SUCCESS || argc != 3 || strcmp(argv[1], "--suite") != 0) {
         CU_cleanup_registry(); return 2;
     }
     suite = CU_get_suite(argv[2]);

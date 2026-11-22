@@ -1009,6 +1009,22 @@ int lwm2m_get_current_request_identity(lwm2m_context_t *contextP,
     return NO_ERROR;
 }
 
+int lwm2m_get_current_request_block1(lwm2m_context_t *contextP, bool *hasBlockP,
+                                     uint64_t *offsetP, bool *moreP)
+{
+    uint32_t number = 0;
+    uint16_t size = 0;
+    uint8_t more = 0;
+    if (contextP == NULL || hasBlockP == NULL || offsetP == NULL || moreP == NULL
+        || !contextP->currentDmRequestActive || contextP->currentDmPacket == NULL)
+        return COAP_400_BAD_REQUEST;
+    *hasBlockP = coap_get_header_block1((coap_packet_t *)contextP->currentDmPacket,
+                                       &number, &more, &size, NULL) != 0;
+    *offsetP = *hasBlockP ? (uint64_t)number * size : 0;
+    *moreP = *hasBlockP && more != 0;
+    return NO_ERROR;
+}
+
 static int prv_refreshServerSessionGeneration(lwm2m_context_t *contextP,
                                               lwm2m_server_t *serverP,
                                               void *sessionH)

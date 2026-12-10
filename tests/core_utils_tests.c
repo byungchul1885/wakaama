@@ -164,7 +164,61 @@ void test_strncpy_dest_sizeof_src_4(void) {
     CU_ASSERT_EQUAL(utils_strnlen(dst, sizeof(dst)), 2);
 }
 
+static void test_response_format_default(void) {
+    lwm2m_data_t value = {.type = LWM2M_TYPE_INTEGER};
+    lwm2m_media_type_t format = LWM2M_CONTENT_TLV;
+    CU_ASSERT_EQUAL(utils_getResponseFormat(0, NULL, 1, &value, true, &format), COAP_205_CONTENT);
+#if defined(LWM2M_SUPPORT_SENML_CBOR)
+    CU_ASSERT_EQUAL(format, LWM2M_CONTENT_SENML_CBOR);
+#elif defined(LWM2M_SUPPORT_SENML_JSON)
+    CU_ASSERT_EQUAL(format, LWM2M_CONTENT_SENML_JSON);
+#else
+    CU_ASSERT_EQUAL(format, LWM2M_CONTENT_TEXT);
+#endif
+    /* 동일 URI의 Multiple Resource에는 단일 값 Text를 선택하지 않는다. */
+    value.type = LWM2M_TYPE_MULTIPLE_RESOURCE;
+    uint8_t result = utils_getResponseFormat(0, NULL, 1, &value, true, &format);
+#if defined(LWM2M_SUPPORT_SENML_CBOR)
+    CU_ASSERT_EQUAL(result, COAP_205_CONTENT);
+    CU_ASSERT_EQUAL(format, LWM2M_CONTENT_SENML_CBOR);
+#elif defined(LWM2M_SUPPORT_SENML_JSON)
+    CU_ASSERT_EQUAL(result, COAP_205_CONTENT);
+    CU_ASSERT_EQUAL(format, LWM2M_CONTENT_SENML_JSON);
+#elif defined(LWM2M_SUPPORT_JSON)
+    CU_ASSERT_EQUAL(result, COAP_205_CONTENT);
+    CU_ASSERT_EQUAL(format, LWM2M_CONTENT_JSON);
+#elif defined(LWM2M_SUPPORT_TLV)
+    CU_ASSERT_EQUAL(result, COAP_205_CONTENT);
+    CU_ASSERT_EQUAL(format, LWM2M_CONTENT_TLV);
+#else
+    CU_ASSERT_EQUAL(result, COAP_500_INTERNAL_SERVER_ERROR);
+#endif
+}
+
+static void test_response_format_explicit_and_unsupported(void) {
+    lwm2m_data_t value = {.type = LWM2M_TYPE_INTEGER};
+    lwm2m_media_type_t format;
+    uint16_t accept = LWM2M_CONTENT_TEXT;
+    CU_ASSERT_EQUAL(utils_getResponseFormat(1, &accept, 1, &value, true, &format), COAP_205_CONTENT);
+    CU_ASSERT_EQUAL(format, LWM2M_CONTENT_TEXT);
+    CU_ASSERT_EQUAL(utils_getResponseFormat(1, &accept, 1, &value, false, &format), COAP_406_NOT_ACCEPTABLE);
+    accept = 65000;
+    CU_ASSERT_EQUAL(utils_getResponseFormat(1, &accept, 1, &value, true, &format), COAP_406_NOT_ACCEPTABLE);
+#ifdef LWM2M_SUPPORT_SENML_JSON
+    accept = LWM2M_CONTENT_SENML_JSON;
+    CU_ASSERT_EQUAL(utils_getResponseFormat(1, &accept, 1, &value, true, &format), COAP_205_CONTENT);
+    CU_ASSERT_EQUAL(format, LWM2M_CONTENT_SENML_JSON);
+#endif
+#ifdef LWM2M_SUPPORT_SENML_CBOR
+    accept = LWM2M_CONTENT_SENML_CBOR;
+    CU_ASSERT_EQUAL(utils_getResponseFormat(1, &accept, 1, &value, true, &format), COAP_205_CONTENT);
+    CU_ASSERT_EQUAL(format, LWM2M_CONTENT_SENML_CBOR);
+#endif
+}
+
 static struct TestTable table[] = {
+    {"response format defaults follow compiled SenML support", test_response_format_default},
+    {"response format explicit selection and unsupported Accept", test_response_format_explicit_and_unsupported},
     {"test_strnlen_null()", test_strnlen_null},
     {"test_strnlen_0()", test_strnlen_0},
     {"test_strnlen_1()", test_strnlen_1},

@@ -282,13 +282,19 @@ uint8_t object_read(lwm2m_context_t * contextP,
     lwm2m_data_t * dataP = NULL;
     int size = 0;
     int res;
+    bool selectFormat = acceptNum > 0;
+
+#if defined(LWM2M_SUPPORT_SENML_CBOR) || defined(LWM2M_SUPPORT_SENML_JSON)
+    selectFormat = true;
+#endif
 
     LOG_ARG_DBG("%s", LOG_URI_TO_STRING(uriP));
     result = object_readData(contextP, uriP, &size, &dataP);
 
     if (result == COAP_205_CONTENT)
     {
-        if (acceptNum > 0)
+        /* SenML 빌드의 일반 Read도 Observe와 같은 기본 포맷을 선택한다. */
+        if (selectFormat)
         {
             result = utils_getResponseFormat(acceptNum,
                                              accept,

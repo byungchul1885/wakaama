@@ -829,19 +829,25 @@ uint8_t utils_getResponseFormat(uint8_t accept_num,
             }
         }
         if (!found) result = COAP_406_NOT_ACCEPTABLE;
-    } else if (singular) {
-        *format = LWM2M_CONTENT_TEXT;
     } else {
+        /* 단일 값도 빌드에서 지원하는 기본 SenML 포맷을 우선한다. */
 #if defined(LWM2M_SUPPORT_SENML_CBOR)
         *format = LWM2M_CONTENT_SENML_CBOR;
 #elif defined(LWM2M_SUPPORT_SENML_JSON)
         *format = LWM2M_CONTENT_SENML_JSON;
-#elif defined(LWM2M_SUPPORT_JSON)
-        *format = LWM2M_CONTENT_JSON;
-#elif defined(LWM2M_SUPPORT_TLV)
-        *format = LWM2M_CONTENT_TLV;
 #else
-        result = COAP_500_INTERNAL_SERVER_ERROR;
+        /* SenML을 사용하지 않는 기존 빌드는 단일 값의 Text 기본값을 보존한다. */
+        if (singular) {
+            *format = LWM2M_CONTENT_TEXT;
+        } else {
+#if defined(LWM2M_SUPPORT_JSON)
+            *format = LWM2M_CONTENT_JSON;
+#elif defined(LWM2M_SUPPORT_TLV)
+            *format = LWM2M_CONTENT_TLV;
+#else
+            result = COAP_500_INTERNAL_SERVER_ERROR;
+#endif
+        }
 #endif
     }
 

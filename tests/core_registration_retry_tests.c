@@ -205,6 +205,63 @@ static void receive_registration_reply(lwm2m_context_t *context, bool hasLocatio
     test_malloc_fault_disable();
 }
 
+static void send_recovery_registers_at_configured_interval_with_hourly_limit(void)
+{
+    lwm2m_context_t context;
+    lwm2m_object_t serverObject;
+    lwm2m_server_t server;
+    char endpoint[] = "send-recovery";
+    time_t timeout = 4000;
+    prv_setup(&context, &serverObject, &server);
+    context.endpointName = endpoint;
+    server.sessionH = (void *)(uintptr_t)1;
+    server.sessionGeneration = 1;
+    server.binding = BINDING_U;
+    server.lifetime = 300;
+    server.status = STATE_REGISTERED;
+    test_clock_set(100);
+    test_reset_response_history();
+
+    CU_ASSERT_FALSE(lwm2m_schedule_send_registration_recovery(&server, 2, 5, 10, 3, false));
+    CU_ASSERT_FALSE(lwm2m_schedule_send_registration_recovery(&server, 1, 5, 10, 0, false));
+    CU_ASSERT_TRUE(lwm2m_schedule_send_registration_recovery(&server, 1, 5, 10, 3, false));
+    registration_step(&context, 100, &timeout);
+    CU_ASSERT_EQUAL(timeout, 5);
+    CU_ASSERT_EQUAL(test_response_count(), 0);
+
+    for (time_t now = 105; now <= 125; now += 10)
+    {
+        timeout = 4000;
+        test_clock_set(now);
+        registration_step(&context, now, &timeout);
+        CU_ASSERT_EQUAL(server.status, STATE_REG_PENDING);
+        receive_registration_reply(&context, false, false);
+        CU_ASSERT_EQUAL(server.status, STATE_REG_HOLD_OFF);
+        CU_ASSERT_EQUAL(server.registration, now + 10);
+    }
+    test_clock_set(135);
+    registration_step(&context, 135, &timeout);
+    CU_ASSERT_EQUAL(test_response_count(), 3);
+    CU_ASSERT_EQUAL(server.registration, 3705);
+    CU_ASSERT_EQUAL(context.state, STATE_READY);
+
+    test_clock_set(3705);
+    registration_step(&context, 3705, &timeout);
+    CU_ASSERT_EQUAL(test_response_count(), 4);
+    receive_registration_reply(&context, true, false);
+    CU_ASSERT_EQUAL(server.status, STATE_REGISTERED);
+    CU_ASSERT_FALSE(server.sendRecoveryActive);
+    CU_ASSERT_EQUAL(server.fullRegistrationGeneration, 1);
+
+    /* 같은 시간 창에서 시작한 다음 Send 복구에도 이미 사용한 시도를 반영한다. */
+    CU_ASSERT_TRUE(lwm2m_schedule_send_registration_recovery(&server, 1, 5, 10, 3, false));
+    CU_ASSERT_EQUAL(server.sendRecoveryAttempts, 1);
+    lwm2m_free(server.location);
+    test_clock_reset();
+    test_reset_response_history();
+    CU_ASSERT_EQUAL(test_malloc_live_allocations(), 0);
+}
+
 static void registration_location_failure_never_becomes_ready_and_retries(void)
 {
     unsigned mode;
@@ -316,6 +373,7 @@ static struct TestTable table[] = {
     {"test_zero_and_maximum_retry_counts", test_zero_and_maximum_retry_counts},
     {"test_retry_deadline_saturates_without_overflow", test_retry_deadline_saturates_without_overflow},
 #ifdef WAKAAMA_TEST_FAULTS
+    {"Send recovery honors Register interval and hourly limit", send_recovery_registers_at_configured_interval_with_hourly_limit},
     {"Registration Location allocation failure missing and retry", registration_location_failure_never_becomes_ready_and_retries},
     {"Update NULL Location returns to registration retry", update_without_location_returns_to_registration_retry},
     {"Connection preparation preserves attempts and applies configured retry", connection_preparation_does_not_consume_attempts},

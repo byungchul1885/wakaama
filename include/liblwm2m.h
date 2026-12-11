@@ -706,6 +706,13 @@ typedef struct _lwm2m_server_
     uint16_t                servObjInstID;// Server object instance ID if not a bootstrap server.
     uint16_t                attempt;      // Current registration attempt
     uint8_t                 sequence;     // Current registration sequence
+    uint64_t                fullRegistrationGeneration;
+    bool                    sendRecoveryActive;
+    bool                    sendRecoveryReconnect;
+    time_t                  sendRecoveryWindowStart;
+    uint64_t                sendRecoveryAttempts;
+    uint64_t                sendRecoveryInterval;
+    uint64_t                sendRecoveryLimit;
 #endif
 } lwm2m_server_t;
 
@@ -1391,6 +1398,13 @@ void lwm2m_set_dm_response_submitted_callback(
 // or all if the ID is 0.
 // If withObjects is true, the registration update contains the object list.
 int lwm2m_update_registration(lwm2m_context_t * contextP, uint16_t shortServerID, bool withObjects);
+#ifndef LWM2M_VERSION_1_0
+/* 기존 등록의 전송을 보류하고 역할별 시간당 한도로 새 Register를 예약한다.
+ * protocol owner만 호출하며 반환이 true인 경우 registration_step이 시도를 소유한다. */
+bool lwm2m_schedule_send_registration_recovery(lwm2m_server_t *server, uint64_t generation,
+                                                uint64_t initialDelay, uint64_t interval,
+                                                uint64_t retryCount, bool reconnect);
+#endif
 // send deregistration to all servers connected to client
 void lwm2m_deregister(lwm2m_context_t * context);
 void lwm2m_resource_value_changed(lwm2m_context_t * contextP, lwm2m_uri_t * uriP);

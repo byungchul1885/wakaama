@@ -306,6 +306,38 @@ static time_t prv_getRegistrationRetryDeadline(time_t currentTime,
     return (time_t)(currentTimestamp + (attemptDelay << exponent));
 }
 
+#define SMGW_SEND_RECOVERY_WINDOW_SECONDS 3600U
+
+static bool prv_hasRegistration(const lwm2m_server_t *server)
+{
+    return server->status == STATE_REGISTERED || server->status == STATE_REG_UPDATE_PENDING ||
+           server->status == STATE_REG_UPDATE_NEEDED || server->status == STATE_REG_FULL_UPDATE_NEEDED;
+}
+
+bool lwm2m_schedule_send_registration_recovery(lwm2m_server_t *server, uint64_t generation,
+                                                uint64_t initialDelay, uint64_t interval,
+                                                uint64_t retryCount, bool reconnect)
+{
+    time_t now = lwm2m_gettime();
+    if (server == NULL || generation == 0 || server->sessionGeneration != generation ||
+        retryCount == 0 || now < 0 || server->sendRecoveryActive || !prv_hasRegistration(server))
+        return false;
+
+    server->sendRecoveryActive = true;
+    server->sendRecoveryReconnect = reconnect;
+    server->sendRecoveryInterval = interval;
+    server->sendRecoveryLimit = retryCount;
+    server->status = STATE_REG_HOLD_OFF;
+    server->registration = prv_getRegistrationRetryDeadline(now, initialDelay, 1);
+    return true;
+}
+
+static void prv_retrySendRegistration(lwm2m_server_t *server, time_t now)
+{
+    server->registration = prv_getRegistrationRetryDeadline(now, server->sendRecoveryInterval, 1);
+    server->status = STATE_REG_HOLD_OFF;
+}
+
 static uint8_t prv_readUint(lwm2m_context_t *contextP,
                             lwm2m_object_t *objP,
                             uint16_t instanceId,
@@ -540,6 +572,12 @@ static void prv_handleRegistrationAttemptFailure(lwm2m_context_t *contextP, lwm2
 {
     lwm2m_object_t *serverObjP;
 
+    if (targetP->sendRecoveryActive)
+    {
+        prv_retrySendRegistration(targetP, lwm2m_gettime());
+        return;
+    }
+
     serverObjP = (lwm2m_object_t*)LWM2M_LIST_FIND(contextP->objectList, LWM2M_SERVER_OBJECT_ID);
     if (serverObjP)
     {
@@ -637,6 +675,10 @@ static void prv_handleRegistrationReply(lwm2m_context_t * contextP,
              * 이 경계를 통과하지 않으며, 별도 owner의 Attribute 설정도 지우지 않는다. */
             observe_forgetServer(contextP, dataP->server);
             dataP->server->status = STATE_REGISTERED;
+#ifndef LWM2M_VERSION_1_0
+            dataP->server->fullRegistrationGeneration = dataP->server->sessionGeneration;
+            dataP->server->sendRecoveryActive = false;
+#endif
             if (NULL != dataP->server->location)
             {
                 lwm2m_free(dataP->server->location);
@@ -687,6 +729,8 @@ static void prv_handleRegistrationReply(lwm2m_context_t * contextP,
             dataP->server->status = STATE_REG_FAILED;
             LOG_ARG_DBG("%d Registration failed", dataP->server->shortID);
 #else
+            if (dataP->server->sendRecoveryActive && packet == NULL)
+                dataP->server->sendRecoveryReconnect = true;
             prv_handleRegistrationAttemptFailure(contextP, dataP->server);
 #endif
         }
@@ -826,6 +870,51 @@ static uint8_t prv_register(lwm2m_context_t * contextP,
 
     return COAP_NO_ERROR;
 }
+
+#ifndef LWM2M_VERSION_1_0
+static void prv_stepSendRegistration(lwm2m_context_t *context, lwm2m_server_t *server, time_t now)
+{
+    if (server->shortID == SMGW_METERING_SHORT_SERVER_ID)
+    {
+        for (const lwm2m_server_t *dms = context->serverList; dms != NULL; dms = dms->next)
+        {
+            if (dms->shortID == SMGW_DMS_SHORT_SERVER_ID && !prv_hasRegistration(dms))
+            {
+                server->registration = prv_getRegistrationRetryDeadline(now, 1, 1);
+                return;
+            }
+        }
+    }
+
+    if (server->sendRecoveryAttempts == 0 ||
+        now - server->sendRecoveryWindowStart >= SMGW_SEND_RECOVERY_WINDOW_SECONDS)
+    {
+        server->sendRecoveryWindowStart = now;
+        server->sendRecoveryAttempts = 0;
+    }
+    if (server->sendRecoveryAttempts >= server->sendRecoveryLimit)
+    {
+        server->registration = prv_getRegistrationRetryDeadline(server->sendRecoveryWindowStart,
+                                                               SMGW_SEND_RECOVERY_WINDOW_SECONDS, 1);
+        return;
+    }
+
+    if (server->sendRecoveryReconnect)
+    {
+        server->sendRecoveryReconnect = false;
+        if (server->sessionH != NULL)
+            lwm2m_close_server_session(context, server);
+    }
+    server->attempt = 0;
+    server->sequence = 0;
+    server->sendRecoveryAttempts++;
+    uint8_t result = prv_register(context, server);
+    if (result != COAP_NO_ERROR)
+        prv_retrySendRegistration(server, now);
+    else if (server->status == STATE_REG_HOLD_OFF && server->attempt == 0)
+        server->sendRecoveryAttempts--; /* 전송 전 연결 준비 대기는 시도에 포함하지 않는다. */
+}
+#endif
 
 static void prv_handleRegistrationUpdateReply(lwm2m_context_t * contextP,
                                               lwm2m_transaction_t * transacP,
@@ -2272,7 +2361,10 @@ void registration_step(lwm2m_context_t * contextP,
             time_t interval = targetP->registration - currentTime;
             if (0 >= interval)
             {
-                prv_register(contextP, targetP);
+                if (targetP->sendRecoveryActive)
+                    prv_stepSendRegistration(contextP, targetP, currentTime);
+                else
+                    prv_register(contextP, targetP);
                 if(targetP->status==STATE_REG_HOLD_OFF && targetP->registration>currentTime &&
                     *timeoutP>targetP->registration-currentTime) *timeoutP=targetP->registration-currentTime;
             }

@@ -205,6 +205,8 @@ void dm_notifyResponseSubmitted(lwm2m_context_t *contextP,
     {
         return;
     }
+    /* 별도 CON의 전송 슬롯 대기는 제출 결과가 아니다. */
+    if (contextP->dmAsyncResumeId && sendResult == COAP_IGNORE) return;
     memset(&submission, 0, sizeof(submission));
     LWM2M_URI_RESET(&submission.createdUri);
     serverP = utils_findServer(contextP, fromSessionH);

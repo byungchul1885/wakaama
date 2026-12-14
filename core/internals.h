@@ -271,6 +271,7 @@ lwm2m_transaction_t *transaction_clone(const lwm2m_transaction_t *source, uint16
 /* 송신/callback 없이 wire buffer를 준비한다. 실패 시 요청은 caller 소유로 남는다. */
 int transaction_prepare(lwm2m_transaction_t *transaction);
 int transaction_send(lwm2m_context_t * contextP, lwm2m_transaction_t * transacP);
+bool transaction_has_unacknowledged_con_response(const lwm2m_context_t *contextP, void *sessionH);
 void transaction_free(lwm2m_transaction_t * transacP);
 /* context는 활성 API/콜백이 모두 반환할 때까지 살아 있어야 한다. callback의 transaction,
  * message/payload는 borrowed다. 등록된 항목은 remove로 해제하며 free는 분리된 항목에만 쓴다.

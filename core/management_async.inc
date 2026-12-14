@@ -105,6 +105,12 @@ int lwm2m_suspend_current_request(lwm2m_context_t *contextP, lwm2m_deferred_requ
 
 static int prv_sendAsyncBytes(lwm2m_context_t *contextP, lwm2m_deferred_request_t *request, void *session)
 {
+    if (request->responseCode >= COAP_201_CREATED &&
+        transaction_has_unacknowledged_con_response(contextP, session))
+    {
+        request->waitingForAck = true;
+        return COAP_IGNORE;
+    }
     lwm2m_transaction_t *transaction = transaction_new(session, (coap_method_t)request->responseCode,
         NULL, NULL, request->responseMid, (uint8_t)request->tokenLength, request->token);
     if (!transaction) return COAP_500_INTERNAL_SERVER_ERROR;
@@ -126,10 +132,13 @@ static int prv_sendAsyncBytes(lwm2m_context_t *contextP, lwm2m_deferred_request_
         if (pending->mID == responseMid && pending->peerH == session) break;
     if (pending && (result != NO_ERROR || pending->retrans_counter == 0)) {
         transaction_remove(contextP, pending);
-        if (result == NO_ERROR) result = COAP_503_SERVICE_UNAVAILABLE;
+        if (result == NO_ERROR) result = COAP_IGNORE;
     }
     request = prv_findDeferredById(contextP, id, NULL);
-    if (result == NO_ERROR && request) request->responseSubmitted = true;
+    if (request) {
+        request->waitingForAck = result == COAP_IGNORE;
+        if (result == NO_ERROR) request->responseSubmitted = true;
+    }
     return result;
 }
 
@@ -193,19 +202,37 @@ int dm_sendResumedResponse(lwm2m_context_t *contextP, coap_packet_t *response, v
     return result;
 }
 
+static lwm2m_server_t *prv_asyncServer(lwm2m_context_t *contextP, const lwm2m_deferred_request_t *request)
+{
+    for (lwm2m_server_t *server = request->bootstrap ? contextP->bootstrapServerList : contextP->serverList;
+         server; server = server->next)
+        if (server->shortID == request->serverShortId && server->sessionGeneration == request->sessionGeneration &&
+            server->sessionH && (request->bootstrap ?
+            (server->status==STATE_BS_PENDING || server->status==STATE_BS_FINISHING) :
+            (server->status == STATE_REGISTERED || server->status == STATE_REG_UPDATE_NEEDED ||
+            server->status == STATE_REG_FULL_UPDATE_NEEDED || server->status == STATE_REG_UPDATE_PENDING))) return server;
+    return NULL;
+}
+
+bool lwm2m_suspended_request_waiting_for_ack(lwm2m_context_t *contextP, lwm2m_deferred_request_id_t id)
+{
+    if (!contextP || !id) return false;
+    const lwm2m_deferred_request_t *request = prv_findDeferredById(contextP, id, NULL);
+    if (!request || !request->waitingForAck) return false;
+    const lwm2m_server_t *server = prv_asyncServer(contextP, request);
+    return server && transaction_has_unacknowledged_con_response(contextP, server->sessionH);
+}
+
 int lwm2m_resume_suspended_request(lwm2m_context_t *contextP, lwm2m_deferred_request_id_t id)
 {
     if (!contextP || !id || contextP->dmAsyncResumeId) return COAP_400_BAD_REQUEST;
     lwm2m_deferred_request_t *request = prv_findDeferredById(contextP, id, NULL);
     if (!request || !request->resumable) return COAP_404_NOT_FOUND;
-    lwm2m_server_t *server;
-    for (server = request->bootstrap ? contextP->bootstrapServerList : contextP->serverList; server; server = server->next)
-        if (server->shortID == request->serverShortId && server->sessionGeneration == request->sessionGeneration &&
-            server->sessionH && (request->bootstrap ?
-            (server->status==STATE_BS_PENDING || server->status==STATE_BS_FINISHING) :
-            (server->status == STATE_REGISTERED || server->status == STATE_REG_UPDATE_NEEDED ||
-            server->status == STATE_REG_FULL_UPDATE_NEEDED || server->status == STATE_REG_UPDATE_PENDING))) break;
+    lwm2m_server_t *server = prv_asyncServer(contextP, request);
     if (!server) { (void)lwm2m_cancel_deferred_request(contextP, id); return COAP_404_NOT_FOUND; }
+    if (request->waitingForAck && transaction_has_unacknowledged_con_response(contextP, server->sessionH))
+        return NO_ERROR;
+    request->waitingForAck = false;
     /* transport나 callback의 session close가 원본 entry를 해제해도 현재 순회의 입력은 소유한다. */
     uint8_t *header = lwm2m_malloc(request->headerLength);
     /* 최종 제출 통지는 header/Token과 저장한 Read snapshot만 사용한다.
@@ -285,7 +312,7 @@ int lwm2m_resume_suspended_request(lwm2m_context_t *contextP, lwm2m_deferred_req
         }
     }
     coap_free_header(&message); lwm2m_free(header); lwm2m_free(payload);
-    return result;
+    return result == COAP_IGNORE ? NO_ERROR : result;
 }
 
 #ifdef LWM2M_BOOTSTRAP

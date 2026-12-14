@@ -1468,7 +1468,7 @@ static void composite_server_method_format_root_and_owned_payload(void)
 #endif
 
 typedef struct {
-    unsigned calls, applied, released, submitted;
+    unsigned calls, applied, released, submitted, submitFailures;
     bool ready, failPrepare;
     lwm2m_deferred_request_id_t id;
     uint16_t expectedMid;
@@ -1657,8 +1657,9 @@ static void suspended_composite_keeps_configured_assembled_input_limit(void)
 static void prv_async_submitted(lwm2m_context_t *context,const lwm2m_dm_response_submission_t *submission,void *data)
 {
     (void)context;
-    if(submission->sendResult==NO_ERROR && submission->responseCode==COAP_205_CONTENT)
-        ++((async_io_state_t *)data)->submitted;
+    async_io_state_t *state = data;
+    if (submission->sendResult != NO_ERROR) ++state->submitFailures;
+    else if (submission->responseCode == COAP_205_CONTENT) ++state->submitted;
 }
 static void suspended_read_waits_for_actual_transport_submission(void)
 {
@@ -1673,6 +1674,7 @@ static void suspended_read_waits_for_actual_transport_submission(void)
     test_fail_next_response();
     CU_ASSERT_EQUAL(lwm2m_resume_suspended_request(context,state.id),NO_ERROR);
     CU_ASSERT_EQUAL(state.submitted,0);CU_ASSERT_EQUAL(state.released,0);
+    CU_ASSERT_EQUAL(state.submitFailures,1);
     CU_ASSERT_PTR_NULL(context->transactionList);
     CU_ASSERT_EQUAL(lwm2m_resume_suspended_request(context,state.id),NO_ERROR);
     CU_ASSERT_EQUAL(state.submitted,1);CU_ASSERT_EQUAL(state.released,1);CU_ASSERT_EQUAL(state.calls,2);
@@ -1693,11 +1695,21 @@ static void suspended_read_nstart_wait_does_not_publish_completion(void)
     lwm2m_transaction_t *active=transaction_new(server.sessionH,COAP_205_CONTENT,NULL,NULL,0x1111,1,token);
     CU_ASSERT_PTR_NOT_NULL_FATAL(active);active->retrans_counter=2;context->transactionList=active;
     CU_ASSERT_EQUAL(lwm2m_resume_suspended_request(context,state.id),NO_ERROR);
+    CU_ASSERT_TRUE(lwm2m_suspended_request_waiting_for_ack(context, state.id));
+    for (unsigned i = 0; i < 5; ++i)
+        CU_ASSERT_EQUAL(lwm2m_resume_suspended_request(context, state.id), NO_ERROR);
     CU_ASSERT_EQUAL(state.submitted,0);CU_ASSERT_EQUAL(state.released,0);
+    CU_ASSERT_EQUAL(state.submitFailures,0);CU_ASSERT_EQUAL(state.calls,2);
     CU_ASSERT_PTR_EQUAL(context->transactionList,active);CU_ASSERT_PTR_NULL(active->next);
-    transaction_remove(context,active);
+    coap_packet_t ack = {0};
+    coap_init_message(&ack, COAP_TYPE_ACK, COAP_EMPTY_MESSAGE_CODE, active->mID);
+    size_t ackLength = coap_serialize_message(&ack, bytes);
+    lwm2m_handle_packet(context, bytes, ackLength, server.sessionH);
+    CU_ASSERT_FALSE(lwm2m_suspended_request_waiting_for_ack(context, state.id));
     CU_ASSERT_EQUAL(lwm2m_resume_suspended_request(context,state.id),NO_ERROR);
     CU_ASSERT_EQUAL(state.submitted,1);CU_ASSERT_EQUAL(state.released,1);CU_ASSERT_EQUAL(state.calls,2);
+    CU_ASSERT_EQUAL(lwm2m_resume_suspended_request(context, state.id), COAP_404_NOT_FOUND);
+    CU_ASSERT_EQUAL(state.submitFailures,0);CU_ASSERT_EQUAL(state.submitted,1);
     context->objectList=NULL;context->serverList=NULL;lwm2m_close(context);
 }
 static void suspended_observe_rebuilds_preparation_after_transport_failure(void)

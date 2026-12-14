@@ -23,6 +23,8 @@ IO 완료 후 같은 protocol owner thread가 `lwm2m_resume_suspended_request`�
 
 준비 IO를 마친 Execute는 같은 ID를 기존 deferred 실행 owner에게 인계할 수 있다. 일반 suspended 요청을 Execute용 completion API로 조기 완료하는 것은 거절한다. 재개 입력은 transport가 session을 닫아도 현재 호출이 소유하며, core의 요청 노드는 stable ID로 다시 찾는다.
 
-NSTART 보류와 transport 오류는 Read 제출 성공으로 취급하지 않는다. 미제출 transaction은 회수하고 최종 Write 결과는 다시 실행하지 않는다. Observe의 실패한 일시 준비는 읽기 전용 callback으로 다시 만들며 제품은 완료 IO cache를 보존한다. 실제 제출 뒤에는 transaction owner가 CON 재전송을 담당한다.
+같은 세션에 ACK 대기 중인 CON 응답이 있으면 새 응답은 suspended 요청이 보관한다. 전송 슬롯 대기 중에는 transaction을 새로 만들거나 응답 제출을 통지하지 않는다. protocol owner는 `lwm2m_suspended_request_waiting_for_ack`가 true인 동안 소켓 이벤트나 CoAP timer를 기다린다. 앞선 응답의 ACK 또는 종료 뒤에는 저장한 응답을 재개하고, 요청 기한이 지나면 기존 취소 경로로 회수한다.
+
+실제 transport 오류는 제출 통지의 오류 결과로 전달한다. 재시도에서는 완료된 Write를 다시 실행하지 않는다. Observe의 실패한 일시 준비는 읽기 전용 callback으로 다시 만들며 제품은 완료 IO cache를 보존한다. 실제 제출 뒤에는 transaction owner가 CON 재전송을 담당한다.
 
 Linux 직접 회귀는 `tests/core_management_deferred_tests.c`의 suspended Read/Write, 세대 교체, 전송 재시도, 최종 출력 할당 실패와 Execute owner 인계를 포함한다. 이 시험은 실제 DTLS peer·저장장치 E2E를 대체하지 않는다.

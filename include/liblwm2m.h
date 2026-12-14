@@ -1380,8 +1380,11 @@ int lwm2m_cancel_deferred_request(lwm2m_context_t *contextP, lwm2m_deferred_requ
  * 기존 Execute 전용 defer API의 제한은 그대로 유지한다. */
 void lwm2m_set_dm_async_callback(lwm2m_context_t *contextP, lwm2m_dm_async_callback_t callback, void *userData);
 int lwm2m_suspend_current_request(lwm2m_context_t *contextP, lwm2m_deferred_request_id_t *requestId);
-/* NO_ERROR=완료 또는 다음 IO 대기, 404=취소된 요청/세대, 기타 오류=같은 ID 재시도 가능. */
+/* NO_ERROR=완료 또는 IO/ACK 대기, 404=취소된 요청/세대, 기타 오류=같은 ID 재시도 가능. */
 int lwm2m_resume_suspended_request(lwm2m_context_t *contextP, lwm2m_deferred_request_id_t requestId);
+/* protocol owner 전용 조회. true이면 앞선 CON 응답의 ACK/종료 또는 요청 기한까지 기다린다.
+ * false이면 전송 가능 여부 또는 세대 변경을 resume에서 다시 확인한다. */
+bool lwm2m_suspended_request_waiting_for_ack(lwm2m_context_t *contextP, lwm2m_deferred_request_id_t requestId);
 #endif
 int lwm2m_remove_object(lwm2m_context_t * contextP, uint16_t id);
 void lwm2m_set_registration_object_filter(lwm2m_context_t *contextP,

@@ -606,27 +606,31 @@ int transaction_prepare(lwm2m_transaction_t *transacP)
     return NO_ERROR;
 }
 
+bool transaction_has_unacknowledged_con_response(const lwm2m_context_t *contextP, void *sessionH)
+{
+    /* NSTART=1: 요청 송신과 별개인 CoAP server의 미확인 CON 응답/Notify를 직렬화한다. */
+    for (const lwm2m_transaction_t *other = contextP->transactionList; other != NULL; other = other->next)
+    {
+        const coap_packet_t *packet = other->message;
+        if (!other->retired && !other->completing && !other->ack_received &&
+            other->retrans_counter != 0 && packet != NULL && packet->type == COAP_TYPE_CON &&
+            packet->code >= COAP_201_CREATED &&
+            lwm2m_session_is_equal(other->peerH, sessionH, contextP->userData))
+            return true;
+    }
+    return false;
+}
+
 static int prv_send(lwm2m_context_t *contextP, lwm2m_transaction_t *transacP)
 {
     bool maxRetriesReached = false;
-    coap_packet_t *outgoing = transacP->message;
-    /* NSTART=1: 요청 송신과 별개인 CoAP server의 미확인 CON 응답/Notify를 직렬화한다. */
+    const coap_packet_t *outgoing = transacP->message;
     if (transacP->retrans_counter == 0 && outgoing != NULL && outgoing->type == COAP_TYPE_CON &&
-        outgoing->code >= COAP_201_CREATED)
+        outgoing->code >= COAP_201_CREATED &&
+        transaction_has_unacknowledged_con_response(contextP, transacP->peerH))
     {
-        lwm2m_transaction_t *other;
-        for (other = contextP->transactionList; other != NULL; other = other->next)
-        {
-            coap_packet_t *packet = other->message;
-            if (other != transacP && !other->retired && !other->completing && !other->ack_received &&
-                other->retrans_counter != 0 && packet != NULL && packet->type == COAP_TYPE_CON &&
-                packet->code >= COAP_201_CREATED &&
-                lwm2m_session_is_equal(other->peerH, transacP->peerH, contextP->userData))
-            {
-                transacP->retrans_time = lwm2m_gettime(); /* step의 최소 wake-up 1초를 사용하여 덧셈 overflow를 피한다. */
-                return NO_ERROR;
-            }
-        }
+        transacP->retrans_time = lwm2m_gettime(); /* step의 최소 wake-up 1초를 사용하여 덧셈 overflow를 피한다. */
+        return NO_ERROR;
     }
     if (transacP->retrans_counter != 0 && !transacP->ack_received && transacP->prepareRetry != NULL)
     {
